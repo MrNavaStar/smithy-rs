@@ -1,0 +1,5 @@
+# This file lists the names of classes which implement decorators to the `rust-server-codegen` plugin.
+# The decorator generates the `sql` module (row structs, CRUD functions, conversions, and handlers)
+# for models annotated with `smithy.sql` traits.
+
+software.amazon.smithy.rust.codegen.sql.SqlCodegenDecorator

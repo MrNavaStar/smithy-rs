@@ -10,6 +10,16 @@ include(":codegen-client")
 include(":codegen-client-test")
 include(":codegen-server")
 include(":codegen-serde")
+
+// `codegen-sql` consumes the `smithy-sql` planner artifacts (SqlSchemaPlanner), which are not
+// published to Maven Central yet and must be resolved from mavenLocal (published from the smithy
+// repo). Only build these modules when local/unreleased Smithy artifacts may be resolved:
+//   ./gradlew -PallowLocalDeps=true ...
+// Once smithy-sql ships in a Maven Central release, this gate can be removed.
+if (providers.gradleProperty("allowLocalDeps").orNull?.toBoolean() == true) {
+    include(":codegen-sql")
+    include(":codegen-sql-test")
+}
 include(":codegen-server:codegen-server-python")
 include(":codegen-server:codegen-server-typescript")
 include(":codegen-server-test")

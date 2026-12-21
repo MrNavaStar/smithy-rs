@@ -4,6 +4,9 @@ ktlint-version = "1.0.1"
 
 # codegen
 smithy-version = "1.74.1"
+# smithy-sql / smithy-sql-traits are not yet on Maven Central; they are published to mavenLocal
+# from the smithy repo (see -PallowLocalDeps=true in gradle.properties or the CI flag).
+smithy-sql-version = "1.75.1"
 smithy-gradle-plugin-version = "1.3.0"
 
 # publishing
@@ -44,6 +47,8 @@ smithy-aws-iam-traits = { module = "software.amazon.smithy:smithy-aws-iam-traits
 smithy-aws-cloudformation-traits = { module = "software.amazon.smithy:smithy-aws-cloudformation-traits", version.ref = "smithy-version" }
 smithy-smoke-test-traits = { module = "software.amazon.smithy:smithy-smoke-test-traits", version.ref = "smithy-version" }
 smithy-utils = { module = "software.amazon.smithy:smithy-utils", version.ref = "smithy-version" }
+smithy-sql = { module = "software.amazon.smithy:smithy-sql", version.ref = "smithy-sql-version" }
+smithy-sql-traits = { module = "software.amazon.smithy:smithy-sql-traits", version.ref = "smithy-sql-version" }
 
 
 

@@ -1,0 +1,65 @@
+        {
+            "version": "1.0",
+            "projections": {
+                "bistro": {
+    "imports": ["model/bistro.smithy", "model/bistro_service.smithy"],
+    
+    "plugins": {
+        "rust-server-codegen": {
+            "runtimeConfig": {
+                "relativePath": "/home/ethan/Documents/smithy-proj/smithy-rs/rust-runtime"
+            },
+            "codegen": {
+                
+            },
+            "service": "com.example.bistro#BistroService",
+            "module": "bistro",
+            "moduleVersion": "0.0.1",
+            "moduleDescription": "test",
+            "moduleAuthors": ["protocoltest@example.com"]
+            
+        }
+    }
+},
+"bistro-sqlite": {
+    "imports": ["model/bistro.smithy", "model/bistro_service.smithy"],
+    
+    "plugins": {
+        "rust-server-codegen": {
+            "runtimeConfig": {
+                "relativePath": "/home/ethan/Documents/smithy-proj/smithy-rs/rust-runtime"
+            },
+            "codegen": {
+                
+            },
+            "service": "com.example.bistro#BistroService",
+            "module": "bistro-sqlite",
+            "moduleVersion": "0.0.1",
+            "moduleDescription": "test",
+            "moduleAuthors": ["protocoltest@example.com"]
+            , "customizationConfig": {"sql": {"dialect": "sqlite"}}
+        }
+    }
+},
+"bistro-mysql": {
+    "imports": ["model/bistro.smithy", "model/bistro_service.smithy"],
+    
+    "plugins": {
+        "rust-server-codegen": {
+            "runtimeConfig": {
+                "relativePath": "/home/ethan/Documents/smithy-proj/smithy-rs/rust-runtime"
+            },
+            "codegen": {
+                
+            },
+            "service": "com.example.bistro#BistroService",
+            "module": "bistro-mysql",
+            "moduleVersion": "0.0.1",
+            "moduleDescription": "test",
+            "moduleAuthors": ["protocoltest@example.com"]
+            , "customizationConfig": {"sql": {"dialect": "mysql"}}
+        }
+    }
+}
+            }
+        }

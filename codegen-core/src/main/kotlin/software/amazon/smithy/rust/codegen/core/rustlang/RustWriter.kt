@@ -614,6 +614,7 @@ class RustWriter private constructor(
                     when {
                         fileName.endsWith(".toml") -> RustWriter(fileName, namespace, "#", debugMode = debugMode)
                         fileName.endsWith(".py") -> RustWriter(fileName, namespace, "#", debugMode = debugMode)
+                        fileName.endsWith(".sql") -> RustWriter(fileName, namespace, "--", debugMode = debugMode)
                         fileName.endsWith(".md") -> rawWriter(fileName, debugMode = debugMode)
                         fileName.endsWith(".json") -> rawWriter(fileName, debugMode = debugMode)
                         fileName == "LICENSE" -> rawWriter(fileName, debugMode = debugMode)
