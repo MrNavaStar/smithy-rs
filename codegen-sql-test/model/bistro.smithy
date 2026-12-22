@@ -4,7 +4,6 @@ namespace com.example.bistro
 
 use smithy.sql#column
 use smithy.sql#crud
-use smithy.sql#indexes
 use smithy.sql#references
 use smithy.sql#serverDefault
 use smithy.sql#table
@@ -62,17 +61,19 @@ structure Address {
 }
 
 /// A restaurant.
-@table(name: "restaurants")
-@indexes([
-    {
-        columns: ["name"]
-        unique: true
-    }
-    {
-        name: "restaurants_opening_idx"
-        columns: ["openedAt"]
-    }
-])
+@table(
+    name: "restaurants"
+    indexes: [
+        {
+            columns: ["name"]
+            unique: true
+        }
+        {
+            name: "restaurants_opening_idx"
+            columns: ["openedAt"]
+        }
+    ]
+)
 structure Restaurant {
     @required
     @serverDefault({ value: "uuid4" })
@@ -98,13 +99,15 @@ structure Restaurant {
 }
 
 /// A customer.
-@table(name: "customers")
-@indexes([
-    {
-        columns: ["emailAddress"]
-        unique: true
-    }
-])
+@table(
+    name: "customers"
+    indexes: [
+        {
+            columns: ["emailAddress"]
+            unique: true
+        }
+    ]
+)
 structure Customer {
     @required
     @serverDefault({ value: "uuid4" })
@@ -132,13 +135,15 @@ structure Customer {
 }
 
 /// A menu, owned by a restaurant.
-@table(name: "menus")
-@indexes([
-    {
-        columns: ["restaurant", "name"]
-        unique: true
-    }
-])
+@table(
+    name: "menus"
+    indexes: [
+        {
+            columns: ["restaurant", "name"]
+            unique: true
+        }
+    ]
+)
 structure Menu {
     @required
     @serverDefault({ value: "uuid4" })
