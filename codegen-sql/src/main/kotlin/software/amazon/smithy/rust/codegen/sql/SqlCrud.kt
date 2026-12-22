@@ -30,9 +30,11 @@ import software.amazon.smithy.sql.traits.CrudMode
  * - `update_<table>` — from an `update` CRUD operation (dynamic patch via `sqlx::QueryBuilder`).
  *
  * Everything is rendered for [dialect]: the connection pool type, the bind-placeholder syntax,
- * the upsert clause spelling, and whether the write returns the row through `RETURNING` (Postgres
- * and SQLite) or by writing and then selecting the row back by primary key (MySQL, which has no
- * `RETURNING`).
+ * the upsert clause spelling, and whether the update returns the row through `UPDATE ...
+ * RETURNING` (Postgres and SQLite) or by writing the row and then selecting it back by primary key
+ * (MariaDB, whose `RETURNING` covers `INSERT`/`REPLACE`/`DELETE` but not `UPDATE`). Inserts and
+ * upserts always return their row through `RETURNING *` — MariaDB has supported it since 10.5, and
+ * on its conflict path `RETURNING` yields the updated row.
  */
 fun renderCrudFunctions(
     writer: RustWriter,
@@ -91,10 +93,10 @@ internal fun pkColumns(table: SqlTable): List<SqlColumn> =
     }
 
 /**
- * The Rust local name the MySQL generators hoist a primary-key bind expression into, so the same
- * value can be bound to both the write statement and the follow-up `SELECT` that reads the row back.
- * Column names are validated to `^[a-z_][a-z0-9_]*$`, so `pk_<name>` is always a reserved-word-free
- * identifier that cannot collide with anything else in the generated function.
+ * The Rust local name the select-back generators hoist a primary-key bind expression into, so the
+ * same value can be bound to both the write statement and the follow-up `SELECT` that reads the
+ * row back. Column names are validated to `^[a-z_][a-z0-9_]*$`, so `pk_<name>` is always a
+ * reserved-word-free identifier that cannot collide with anything else in the generated function.
  */
 private fun pkLocalName(column: SqlColumn): String = "pk_${column.name}"
 
@@ -188,8 +190,7 @@ private fun renderListByForeignKey(
 }
 
 /**
- * A column that participates in an INSERT: either bound from the input, or filled with a
- * Rust-generated value for a computed server default.
+ * A column that participates in an INSERT, bound from the operation input.
  */
 private data class InsertColumn(val column: SqlColumn, val bindExpr: String)
 
@@ -197,8 +198,9 @@ private data class InsertColumn(val column: SqlColumn, val bindExpr: String)
  * Decide the INSERT column list for [table] given [inputColumns]:
  *
  * - columns present in the input are bound from it;
- * - columns with a computed default (`uuid4`/`now`) are included with a Rust-generated value;
- * - columns with a literal server default are omitted so the database DEFAULT applies;
+ * - columns with a server default (computed `uuid4`/`now` or a literal) are omitted so the
+ *   database `DEFAULT` fills them — the DDL emits a dialect-specific `DEFAULT` expression for
+ *   computed defaults, so the database, not generated code, generates the value;
  * - remaining nullable columns are omitted (NULL via the database default);
  * - a required column that is absent from the input with no default is a build failure.
  */
@@ -211,7 +213,6 @@ private fun resolveInsertColumns(
     val columns = mutableListOf<InsertColumn>()
     for (column in table.columns) {
         val rc = inputColumns[column.name]
-        val computed = column.computedDefault.orNull()
         when {
             rc != null ->
                 columns +=
@@ -219,13 +220,7 @@ private fun resolveInsertColumns(
                         column,
                         bindExpr(rc, fieldHasAsString(rc.leafMember, codegenContext.model)),
                     )
-            computed == "uuid4" -> columns += InsertColumn(column, "::uuid::Uuid::new_v4()")
-            computed == "now" -> columns += InsertColumn(column, "::chrono::Utc::now()")
-            computed != null ->
-                failLoudly(
-                    "unsupported computed server default `$computed` on column `${column.name}` of table " +
-                        "`${table.name}`",
-                )
+            column.computedDefault.orNull() != null -> Unit // the database DEFAULT expression fills it
             column.defaultLiteral.orNull() != null -> Unit // the database DEFAULT applies
             column.isNullable -> Unit // NULL via the database default
             else ->
@@ -239,48 +234,18 @@ private fun resolveInsertColumns(
 }
 
 /**
- * MySQL has no `RETURNING`, so a write that must hand back the stored row instead hoists each
- * primary-key bind expression into a `let pk_<col>` local, binds that local to the write statement,
- * and then `SELECT`s the row back by primary key. This returns the row exactly as the database
- * stored it (honoring column defaults and triggers) at the cost of a second round trip.
- *
- * Returns the hoisted `let` statements (one per primary key, in primary-key order) and a map from
- * primary-key column name to its local name. Fails the build if a primary-key column is not part of
- * the write, since the row could not be selected back without it.
+ * The trailing `SELECT` that reads a just-written row back by primary key, for dialects whose
+ * `UPDATE` cannot return the row. [locals] maps each primary-key column to its hoisted local; the
+ * `WHERE` and the binds are both emitted in primary-key order so the positional placeholders line
+ * up.
  */
-private fun mysqlPkHoist(
-    table: SqlTable,
-    insertColumns: List<InsertColumn>,
-): Pair<String, Map<String, String>> {
-    val pks = pkColumns(table)
-    val byName = insertColumns.associateBy { it.column.name }
-    val missing = pks.map { it.name }.filter { it !in byName }
-    if (missing.isNotEmpty()) {
-        failLoudly(
-            "the MySQL generators read a written row back by primary key, but primary key column(s) " +
-                "${missing.joinToString(", ")} of table `${table.name}` are not part of the write",
-        )
-    }
-    val lets =
-        pks.joinToString("\n        ") { column ->
-            "let ${pkLocalName(column)} = ${byName.getValue(column.name).bindExpr};"
-        }
-    val locals = pks.associate { it.name to pkLocalName(it) }
-    return lets to locals
-}
-
-/**
- * The trailing `SELECT` that reads a just-written row back by primary key, for dialects without
- * `RETURNING`. [locals] maps each primary-key column to its hoisted local; the `WHERE` and the
- * binds are both emitted in primary-key order so the positional placeholders line up.
- */
-private fun mysqlSelectBack(
+private fun selectBackQuery(
     table: SqlTable,
     rowStruct: String,
     locals: Map<String, String>,
 ): String {
     val pks = pkColumns(table)
-    val where = pks.joinToString(" AND ") { "${it.name} = ${MYSQL_PLACEHOLDER}" }
+    val where = pks.joinToString(" AND ") { "${it.name} = ${POSITIONAL_PLACEHOLDER}" }
     val binds = pks.joinToString("") { "\n            .bind(${locals.getValue(it.name)})" }
     return """
         ::sqlx::query_as::<_, $rowStruct>("SELECT * FROM ${table.name} WHERE $where")$binds
@@ -290,8 +255,8 @@ private fun mysqlSelectBack(
     """
 }
 
-// MySQL binds positionally, so every placeholder in a statement is the same marker.
-private const val MYSQL_PLACEHOLDER = "?"
+// MariaDB binds positionally, so every placeholder in a statement is the same marker.
+private const val POSITIONAL_PLACEHOLDER = "?"
 
 private fun renderInsertFunction(
     writer: RustWriter,
@@ -308,42 +273,9 @@ private fun renderInsertFunction(
     val insertColumns = resolveInsertColumns(table, inputColumns, codegenContext, "operation `$opName`")
     val columnList = insertColumns.joinToString(", ") { it.column.name }
     val placeholders = insertColumns.indices.joinToString(", ") { dialect.placeholder(it + 1) }
-
-    val mysql = dialect == SqlRuntimeDialect.MYSQL
-    val pkNames = table.primaryKeys.toSet()
-    var hoist = ""
-    var locals: Map<String, String> = emptyMap()
-    if (mysql) {
-        val (lets, pkLocals) = mysqlPkHoist(table, insertColumns)
-        hoist = "$lets\n        "
-        locals = pkLocals
-    }
-    // For MySQL the primary-key columns bind their hoisted local (reused by the SELECT-back); every
-    // other column binds its expression directly.
     val binds =
         insertColumns.joinToString("") { insertColumn ->
-            val expr = if (mysql) locals[insertColumn.column.name] ?: insertColumn.bindExpr else insertColumn.bindExpr
-            "\n            .bind($expr)"
-        }
-
-    val body =
-        if (mysql) {
-            """
-            ::sqlx::query("INSERT INTO ${table.name} ($columnList) VALUES ($placeholders)")$binds
-                .execute(pool)
-                .await
-                .map_err(CrudError::Sql)?;
-            ${mysqlSelectBack(table, rowStruct, locals)}
-            """
-        } else {
-            """
-            ::sqlx::query_as::<_, $rowStruct>(
-                "INSERT INTO ${table.name} ($columnList) VALUES ($placeholders) RETURNING *",
-            )$binds
-                .fetch_one(pool)
-                .await
-                .map_err(CrudError::Sql)
-            """
+            "\n            .bind(${insertColumn.bindExpr})"
         }
 
     writer.rustTemplate(
@@ -353,7 +285,12 @@ private fun renderInsertFunction(
             pool: &${dialect.poolType},
             input: &#{input},
         ) -> ::std::result::Result<$rowStruct, CrudError> {
-        $hoist$body
+            ::sqlx::query_as::<_, $rowStruct>(
+                "INSERT INTO ${table.name} ($columnList) VALUES ($placeholders) RETURNING *",
+            )$binds
+                .fetch_one(pool)
+                .await
+                .map_err(CrudError::Sql)
         }
         """,
         "input" to inputSymbol,
@@ -372,33 +309,36 @@ private fun renderUpsertFunction(
     val rowStruct = rowStructName(table)
     val inputColumns = resolveInputColumns(codegenContext, table, inputStruct)
     val pkNames = table.primaryKeys.toSet()
+    val pks = pkColumns(table)
 
-    val insertColumns =
-        resolveInsertColumns(table, inputColumns, codegenContext, "operation `upsert`").map { insertColumn ->
-            if (insertColumn.column.name !in pkNames) {
-                return@map insertColumn
-            }
-            // The conflict key must be a plain UUID, never an `Option`: when the input omits the
-            // id, generate a fresh one (a fresh id can never conflict, so the statement inserts).
-            val rc = inputColumns[insertColumn.column.name]
-            if (rc != null && rc.column.kind == ValueKind.UUID && rc.optional) {
-                insertColumn.copy(
-                    bindExpr =
-                        bindExpr(rc, fieldHasAsString(rc.leafMember, codegenContext.model)) +
-                            ".unwrap_or_else(::uuid::Uuid::new_v4)",
-                )
-            } else {
-                insertColumn
-            }
+    // The conflict key may be an optional input member: the caller may not have an id yet. Such a
+    // key must have a server default (computed or literal), because the key-less insert path
+    // leaves the column out of the INSERT list entirely and relies on the database DEFAULT to
+    // fill it; without a default the row could not be inserted at all.
+    for (pk in pks) {
+        val rc = inputColumns[pk.name]
+        if (rc != null && rc.optional && pk.computedDefault.orNull() == null && pk.defaultLiteral.orNull() == null) {
+            failLoudly(
+                "primary key member `${pk.name}` of table `${table.name}` is optional in the upsert input, but the " +
+                    "column has no server default for the key-less insert path",
+            )
         }
-    val columnList = insertColumns.joinToString(", ") { it.column.name }
-    val placeholders = insertColumns.indices.joinToString(", ") { dialect.placeholder(it + 1) }
+    }
+    val optionalPks = pks.filter { inputColumns[it.name]?.optional == true }
+    if (optionalPks.size > 1) {
+        failLoudly(
+            "upsert supports at most one optional primary key member, but the upsert input of table " +
+                "`${table.name}` leaves ${optionalPks.joinToString(", ") { it.name }} optional",
+        )
+    }
+
+    val insertColumns = resolveInsertColumns(table, inputColumns, codegenContext, "operation `upsert`")
 
     // DO UPDATE SET: every input column except the conflict key and computed defaults. Required
     // columns take the incoming value outright; optional columns fall back to the existing value
     // (COALESCE) so an omitted member patches nothing. The incoming value is `EXCLUDED.<col>` on
-    // Postgres and SQLite and `VALUES(<col>)` on MySQL; the existing row's value is
-    // `<table>.<col>` on Postgres and SQLite and the bare column on MySQL.
+    // Postgres and SQLite and `VALUES(<col>)` on MariaDB; the existing row's value is
+    // `<table>.<col>` on Postgres and SQLite and the bare column on MariaDB.
     val setEntries =
         table.columns.filter { column ->
             val rc = inputColumns[column.name]
@@ -411,57 +351,95 @@ private fun renderUpsertFunction(
                 "${column.name} = ${dialect.excludedRef(column.name)}"
             }
         }
+    val upsertClause = dialect.upsertClause(table.name, table.primaryKeys, setEntries)
 
-    val returning = if (dialect.supportsReturning) " RETURNING *" else ""
-    // One Rust string literal: Rust cannot `+` two `&str` literals, and the SQL is built entirely
-    // from Kotlin-side interpolation anyway.
-    val upsertSql =
-        "INSERT INTO ${table.name} ($columnList) VALUES ($placeholders) " +
-            dialect.upsertClause(table.name, table.primaryKeys, setEntries) +
-            returning
+    val branchPk = optionalPks.firstOrNull()
+    if (branchPk == null) {
+        // The conflict key is required in the input: one statement, no branching.
+        val columnList = insertColumns.joinToString(", ") { it.column.name }
+        val placeholders = insertColumns.indices.joinToString(", ") { dialect.placeholder(it + 1) }
+        val binds =
+            insertColumns.joinToString("") { insertColumn ->
+                "\n            .bind(${insertColumn.bindExpr})"
+            }
+        // Every dialect returns the stored row through `RETURNING *`; on MariaDB's conflict path
+        // the returned row is the updated one, which is what the upsert contract promises.
+        val upsertSql =
+            "INSERT INTO ${table.name} ($columnList) VALUES ($placeholders) $upsertClause RETURNING *"
 
-    val mysql = dialect == SqlRuntimeDialect.MYSQL
-    var hoist = ""
-    var locals: Map<String, String> = emptyMap()
-    if (mysql) {
-        val (lets, pkLocals) = mysqlPkHoist(table, insertColumns)
-        hoist = "$lets\n        "
-        locals = pkLocals
+        writer.rustTemplate(
+            """
+            /// Insert or update the row for the `${table.name}` table, matching on its primary key.
+            pub async fn $fnName(
+                pool: &${dialect.poolType},
+                input: &#{input},
+            ) -> ::std::result::Result<$rowStruct, CrudError> {
+                ::sqlx::query_as::<_, $rowStruct>(
+                    "$upsertSql",
+                )$binds
+                    .fetch_one(pool)
+                    .await
+                    .map_err(CrudError::Sql)
+            }
+            """,
+            "input" to inputSymbol,
+        )
+        return
     }
-    val binds =
-        insertColumns.joinToString("") { insertColumn ->
-            val expr = if (mysql) locals[insertColumn.column.name] ?: insertColumn.bindExpr else insertColumn.bindExpr
-            "\n            .bind($expr)"
-        }
 
-    val body =
-        if (mysql) {
-            """
-            ::sqlx::query("$upsertSql")$binds
-                .execute(pool)
-                .await
-                .map_err(CrudError::Sql)?;
-            ${mysqlSelectBack(table, rowStruct, locals)}
-            """
-        } else {
-            """
-            ::sqlx::query_as::<_, $rowStruct>(
-                "$upsertSql",
-            )$binds
-                .fetch_one(pool)
-                .await
-                .map_err(CrudError::Sql)
-            """
+    // The conflict key is optional: branch at runtime. With a provided key, bind it and let the
+    // conflict clause decide insert-vs-update; without one, leave the column out of the INSERT
+    // list entirely so the database DEFAULT generates a fresh value that can never conflict, and
+    // the statement takes the insert path.
+    val branchField = inputColumns.getValue(branchPk.name).fieldPath
+    val branchRc = inputColumns.getValue(branchPk.name)
+    val withKeyColumns = insertColumns
+    val withoutKeyColumns = insertColumns.filter { it.column.name != branchPk.name }
+    val withKeySql =
+        "INSERT INTO ${table.name} (${withKeyColumns.joinToString(", ") { it.column.name }}) " +
+            "VALUES (${withKeyColumns.indices.joinToString(", ") { dialect.placeholder(it + 1) }}) " +
+            "$upsertClause RETURNING *"
+    val withoutKeySql =
+        "INSERT INTO ${table.name} (${withoutKeyColumns.joinToString(", ") { it.column.name }}) " +
+            "VALUES (${withoutKeyColumns.indices.joinToString(", ") { dialect.placeholder(it + 1) }}) " +
+            "RETURNING *"
+    val withKeyBinds =
+        withKeyColumns.joinToString("") { insertColumn ->
+            val expr =
+                if (insertColumn.column.name == branchPk.name) {
+                    // The provided key: bind the concrete inner value, never the `Option`.
+                    patchBindExpr(branchRc, fieldHasAsString(branchRc.leafMember, codegenContext.model))
+                } else {
+                    insertColumn.bindExpr
+                }
+            "\n                    .bind($expr)"
         }
+    val withoutKeyBinds =
+        withoutKeyColumns.joinToString("") { "\n                    .bind(${it.bindExpr})" }
 
     writer.rustTemplate(
         """
         /// Insert or update the row for the `${table.name}` table, matching on its primary key.
+        /// When the input carries no primary key, the database default generates a fresh one.
         pub async fn $fnName(
             pool: &${dialect.poolType},
             input: &#{input},
         ) -> ::std::result::Result<$rowStruct, CrudError> {
-        $hoist$body
+            if let ::std::option::Option::Some(value) = &$branchField {
+                ::sqlx::query_as::<_, $rowStruct>(
+                    "$withKeySql",
+                )$withKeyBinds
+                    .fetch_one(pool)
+                    .await
+                    .map_err(CrudError::Sql)
+            } else {
+                ::sqlx::query_as::<_, $rowStruct>(
+                    "$withoutKeySql",
+                )$withoutKeyBinds
+                    .fetch_one(pool)
+                    .await
+                    .map_err(CrudError::Sql)
+            }
         }
         """,
         "input" to inputSymbol,
@@ -522,7 +500,7 @@ private fun renderUpdateFunction(
             }
         }
 
-    if (dialect.supportsReturning) {
+    if (dialect.supportsUpdateReturning) {
         // Postgres and SQLite: a single UPDATE ... RETURNING * round trip. When no member is
         // present the UPDATE would have an empty SET clause, so the current row is selected
         // instead and returned unchanged.
@@ -585,8 +563,9 @@ private fun renderUpdateFunction(
             "input" to inputSymbol,
         )
     } else {
-        // MySQL: no RETURNING, so hoist the primary-key binds, run the UPDATE (skipped when there
-        // is nothing to patch, since an empty SET clause is invalid), then select the row back.
+        // MariaDB: no UPDATE ... RETURNING, so hoist the primary-key binds, run the UPDATE (skipped
+        // when there is nothing to patch, since an empty SET clause is invalid), then select the
+        // row back.
         val hoist =
             pks.joinToString("\n        ") { column ->
                 val rc =
@@ -602,7 +581,7 @@ private fun renderUpdateFunction(
                 val andGuard = if (i > 0) "query.push(\" AND \");\n            " else ""
                 "${andGuard}query.push(\"${column.name} = \");\n            query.push_bind(${pkLocalName(column)});"
             }
-        val selectBack = mysqlSelectBack(table, rowStruct, pks.associate { it.name to pkLocalName(it) })
+        val selectBack = selectBackQuery(table, rowStruct, pks.associate { it.name to pkLocalName(it) })
 
         writer.rustTemplate(
             """

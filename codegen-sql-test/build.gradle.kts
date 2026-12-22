@@ -40,10 +40,10 @@ val bistroCodegenTests =
             module = "bistro",
             imports = listOf("model/bistro.smithy", "model/bistro_service.smithy"),
         ),
-        // The same model generated for the SQLite and MySQL runtimes. These crates have no
+        // The same model generated for the SQLite and MariaDB runtimes. These crates have no
         // hand-written tests (the macro-expansion check is Postgres-specific); compiling them
-        // verifies the per-dialect pool type, placeholders, upsert syntax, and the MySQL
-        // write-then-select-back strategy type-check.
+        // verifies the per-dialect pool type, placeholders, upsert syntax, and the MariaDB
+        // UPDATE select-back strategy type-check.
         CodegenTest(
             service = "com.example.bistro#BistroService",
             module = "bistro-sqlite",
@@ -52,9 +52,9 @@ val bistroCodegenTests =
         ),
         CodegenTest(
             service = "com.example.bistro#BistroService",
-            module = "bistro-mysql",
+            module = "bistro-mariadb",
             imports = listOf("model/bistro.smithy", "model/bistro_service.smithy"),
-            extraConfig = """, "customizationConfig": {"sql": {"dialect": "mysql"}}""",
+            extraConfig = """, "customizationConfig": {"sql": {"dialect": "mariadb"}}""",
         ),
     )
 

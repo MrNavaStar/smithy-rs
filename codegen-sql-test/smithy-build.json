@@ -41,7 +41,7 @@
         }
     }
 },
-"bistro-mysql": {
+"bistro-mariadb": {
     "imports": ["model/bistro.smithy", "model/bistro_service.smithy"],
     
     "plugins": {
@@ -53,11 +53,11 @@
                 
             },
             "service": "com.example.bistro#BistroService",
-            "module": "bistro-mysql",
+            "module": "bistro-mariadb",
             "moduleVersion": "0.0.1",
             "moduleDescription": "test",
             "moduleAuthors": ["protocoltest@example.com"]
-            , "customizationConfig": {"sql": {"dialect": "mysql"}}
+            , "customizationConfig": {"sql": {"dialect": "mariadb"}}
         }
     }
 }

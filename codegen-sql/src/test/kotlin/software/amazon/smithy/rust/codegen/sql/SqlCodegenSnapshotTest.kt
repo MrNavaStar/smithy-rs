@@ -192,9 +192,18 @@ class SqlCodegenSnapshotTest {
                     check(sql.contains("pub async fn insert_widgets")) { "missing insert_widgets" }
                     check(sql.contains("INSERT INTO widgets")) { "insert statement missing" }
 
-                    // Computed server defaults are filled in Rust, not delegated to the database.
-                    check(sql.contains("::uuid::Uuid::new_v4()")) { "uuid4 computed default missing" }
-                    check(sql.contains("::chrono::Utc::now()")) { "now computed default missing" }
+                    // Computed server defaults are delegated to the database: the committed DDL
+                    // carries the dialect-specific DEFAULT expression, and the generated code
+                    // never fills uuid4/now itself.
+                    check(!sql.contains("::uuid::Uuid::new_v4()")) { "generated code still fills uuid4 in Rust" }
+                    check(!sql.contains("::chrono::Utc::now()")) { "generated code still fills now in Rust" }
+
+                    // The upsert's conflict key is optional in the input, so the function branches
+                    // at runtime: the key-less INSERT leaves the column out and lets the database
+                    // DEFAULT generate it.
+                    check(sql.contains("if let ::std::option::Option::Some(value) = &input.id")) {
+                        "upsert does not branch on the optional conflict key"
+                    }
 
                     // Row -> output conversion validates at the model boundary.
                     check(sql.contains("pub fn create_widget_output_from_row")) { "missing create conversion" }
@@ -254,6 +263,10 @@ class SqlCodegenSnapshotTest {
                     check(ddl.contains("created_at timestamptz")) { "DDL missing timestamptz column" }
                     check(ddl.contains("CREATE TABLE gadgets")) { "DDL missing gadgets table" }
                     check(ddl.contains("FOREIGN KEY")) { "DDL missing foreign key constraint" }
+
+                    // Computed defaults live in the DDL as dialect-specific DEFAULT expressions.
+                    check(ddl.contains("DEFAULT gen_random_uuid()")) { "DDL missing computed uuid4 default" }
+                    check(ddl.contains("DEFAULT now()")) { "DDL missing computed now default" }
                 },
             ),
             testCoverage = HttpTestType.Only(HttpTestVersion.HTTP_0_X),
@@ -302,6 +315,11 @@ class SqlCodegenSnapshotTest {
                     check(ddl.contains("id text NOT NULL")) { "DDL does not map UUID to text" }
                     check(ddl.contains("created_at text")) { "DDL does not map timestamp to text" }
                     check(ddl.contains("data text")) { "DDL does not map Document to text" }
+
+                    // Computed defaults: a parenthesized randomblob() UUID expression and the
+                    // CURRENT_TIMESTAMP keyword.
+                    check(ddl.contains("randomblob")) { "DDL missing computed uuid4 default" }
+                    check(ddl.contains("DEFAULT CURRENT_TIMESTAMP")) { "DDL missing computed now default" }
                 },
             ),
             testCoverage = HttpTestType.Only(HttpTestVersion.HTTP_0_X),
@@ -309,52 +327,57 @@ class SqlCodegenSnapshotTest {
     }
 
     @Test
-    fun `mysql dialect selects the MySql pool, positional placeholders, and write-then-select-back`() {
+    fun `mariadb dialect selects the MySql pool, positional placeholders, RETURNING writes, and UPDATE select-back`() {
         serverIntegrationTest(
             model,
             IntegrationTestParams(
                 service = "com.example.sqltest#WidgetService",
-                additionalSettings = dialectSettings("mysql"),
+                additionalSettings = dialectSettings("mariadb"),
                 command = { path ->
                     val sql = Files.readString(path.resolve("src/sql.rs"))
 
-                    // Every CRUD function takes a `MySqlPool` and every handler holds one.
+                    // MariaDB rides sqlx's MySQL driver: MySqlPool everywhere.
                     check(sql.contains("pool: &::sqlx::MySqlPool")) { "CRUD functions do not take a MySqlPool" }
                     check(sql.contains("pool: ::sqlx::MySqlPool")) { "handlers do not hold a MySqlPool" }
-                    check(!sql.contains("::sqlx::PgPool")) { "MySQL crate still references PgPool" }
-                    check(!sql.contains("::sqlx::SqlitePool")) { "MySQL crate still references SqlitePool" }
+                    check(!sql.contains("::sqlx::PgPool")) { "MariaDB crate still references PgPool" }
+                    check(!sql.contains("::sqlx::SqlitePool")) { "MariaDB crate still references SqlitePool" }
 
-                    // MySQL binds positionally: every placeholder is a bare `?`.
-                    check(sql.contains("WHERE id = ?")) { "MySQL get does not use positional placeholders" }
-                    check(!sql.contains("${'$'}1")) { "MySQL SQL still uses numbered placeholders" }
+                    // MariaDB binds positionally: every placeholder is a bare `?`.
+                    check(sql.contains("WHERE id = ?")) { "MariaDB get does not use positional placeholders" }
+                    check(!sql.contains("${'$'}1")) { "MariaDB SQL still uses numbered placeholders" }
 
-                    // MySQL has no RETURNING: writes execute, then select the row back by primary
-                    // key. The primary-key bind is hoisted into a local so the write and the
-                    // follow-up SELECT bind the same value.
-                    check(!sql.contains("RETURNING")) { "MySQL SQL uses RETURNING" }
-                    check(sql.contains(".execute(pool)")) { "MySQL write does not execute a statement" }
-                    check(sql.contains("SELECT * FROM widgets WHERE id = ?")) { "MySQL SELECT-back missing" }
-                    check(sql.contains("let pk_id = ")) { "MySQL primary-key bind is not hoisted into a local" }
+                    // INSERT and upsert hand the row back through RETURNING * in every dialect,
+                    // MariaDB included (supported since 10.5).
+                    check(sql.contains("RETURNING *")) { "MariaDB write does not use RETURNING" }
+
+                    // UPDATE cannot use RETURNING on MariaDB: the update hoists the primary-key
+                    // bind into a local, runs the UPDATE, then selects the row back.
+                    check(sql.contains("SELECT * FROM widgets WHERE id = ?")) { "MariaDB update SELECT-back missing" }
+                    check(sql.contains("let pk_id = ")) { "MariaDB primary-key bind is not hoisted into a local" }
 
                     // The upsert uses ON DUPLICATE KEY UPDATE with VALUES(col) for the incoming row.
-                    check(sql.contains("ON DUPLICATE KEY UPDATE")) { "MySQL upsert clause missing" }
-                    check(sql.contains("name = VALUES(name)")) { "MySQL upsert does not reference VALUES(col)" }
+                    check(sql.contains("ON DUPLICATE KEY UPDATE")) { "MariaDB upsert clause missing" }
+                    check(sql.contains("name = VALUES(name)")) { "MariaDB upsert does not reference VALUES(col)" }
                     check(sql.contains("COALESCE(VALUES(tier), tier)")) {
-                        "MySQL upsert does not COALESCE optional columns onto the existing row"
+                        "MariaDB upsert does not COALESCE optional columns onto the existing row"
                     }
-                    check(!sql.contains("ON CONFLICT")) { "MySQL upsert uses Postgres/SQLite syntax" }
+                    check(!sql.contains("ON CONFLICT")) { "MariaDB upsert uses Postgres/SQLite syntax" }
 
-                    // The sqlx dependency activates the MySQL driver feature only.
+                    // The sqlx dependency activates the MySQL driver feature only: sqlx has no
+                    // MariaDB driver of its own.
                     val manifest = Files.readString(path.resolve("Cargo.toml"))
                     check(manifest.contains("\"mysql\"")) { "Cargo.toml does not activate the mysql driver feature" }
                     check(!manifest.contains("\"sqlite\"")) { "Cargo.toml activates the wrong driver feature" }
                     check(!manifest.contains("\"postgres\"")) { "Cargo.toml activates the wrong driver feature" }
 
-                    // The committed DDL is MySQL-flavored: fixed-width char(36) UUIDs, datetime.
+                    // The committed DDL is MariaDB-flavored: char(36) UUIDs, datetime, and the
+                    // MariaDB computed-default expressions.
                     val ddl = Files.readString(path.resolve("schema.sql"))
                     check(ddl.contains("CREATE TABLE widgets")) { "DDL missing widgets table" }
                     check(ddl.contains("char(36)")) { "DDL does not map UUID to char(36)" }
                     check(ddl.contains("datetime")) { "DDL does not map timestamp to datetime" }
+                    check(ddl.contains("DEFAULT (UUID_v4())")) { "DDL missing computed uuid4 default" }
+                    check(ddl.contains("DEFAULT CURRENT_TIMESTAMP")) { "DDL missing computed now default" }
                 },
             ),
             testCoverage = HttpTestType.Only(HttpTestVersion.HTTP_0_X),
@@ -367,13 +390,17 @@ class SqlCodegenSnapshotTest {
         check(SqlRuntimeDialect.fromName("PostgreSQL") == SqlRuntimeDialect.POSTGRES)
         check(SqlRuntimeDialect.fromName("sqlite") == SqlRuntimeDialect.SQLITE)
         check(SqlRuntimeDialect.fromName("SQLITE") == SqlRuntimeDialect.SQLITE)
-        check(SqlRuntimeDialect.fromName("mysql") == SqlRuntimeDialect.MYSQL)
-        check(SqlRuntimeDialect.fromName("MariaDB") == SqlRuntimeDialect.MYSQL)
+        check(SqlRuntimeDialect.fromName("mariadb") == SqlRuntimeDialect.MARIADB)
+        check(SqlRuntimeDialect.fromName("MariaDB") == SqlRuntimeDialect.MARIADB)
 
         val failure = assertThrows<CodegenException> { SqlRuntimeDialect.fromName("oracle") }
         check(failure.message!!.contains("unsupported SQL dialect `oracle`")) {
             "unknown-dialect error does not name the dialect: ${failure.message}"
         }
+
+        // MySQL is gone: MariaDB replaced it as the first-class dialect, so the old name fails
+        // loudly instead of silently resolving.
+        assertThrows<CodegenException> { SqlRuntimeDialect.fromName("mysql") }
 
         // The setting flows through codegen too: an unknown dialect aborts the build with a
         // CodegenException rather than silently falling back to the default.

@@ -26,7 +26,7 @@ import software.amazon.smithy.sql.traits.CrudMode
  * mode additionally turns a missing row into `CrudError::RowNotFound`.
  *
  * The pool type in each handler struct is the one [dialect] selects (`PgPool`, `SqlitePool`, or
- * `MySqlPool`).
+ * `MySqlPool` — MariaDB rides sqlx's MySQL driver).
  */
 fun renderHandlers(
     writer: RustWriter,
