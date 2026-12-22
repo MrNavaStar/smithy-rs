@@ -5,7 +5,6 @@ namespace com.example.bistro
 use smithy.sql#column
 use smithy.sql#crud
 use smithy.sql#indexes
-use smithy.sql#money
 use smithy.sql#references
 use smithy.sql#serverDefault
 use smithy.sql#table
@@ -39,13 +38,9 @@ intEnum TableNumber {
     THREE = 3
 }
 
-/// Money is modeled as integer minor units plus an ISO 4217 currency code.
-///
-/// The `@money` trait marks the shape as monetary regardless of its name:
-/// `amount` must be an integer or long (floats are rejected) and becomes
-/// `bigint`, and `currency` becomes `char(3)` unless overridden with
-/// `@column.sqlType`.
-@money
+/// A monetary amount, modeled as a long minor-unit amount plus an ISO 4217
+/// currency code. An ordinary nested structure: it flattens into `amount` /
+/// `currency` columns like any other value object.
 structure Money {
     @required
     amount: Long
